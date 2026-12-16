@@ -83,6 +83,116 @@ export function isBandcampAlbumItem(item: unknown): item is BandcampAlbumItem {
   return true;
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function pickString(
+  record: Record<string, unknown>,
+  ...keys: string[]
+): string | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string") return value;
+  }
+  return undefined;
+}
+
+function pickNumber(
+  record: Record<string, unknown>,
+  ...keys: string[]
+): number | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "number") return value;
+  }
+  return undefined;
+}
+
+/**
+ * Bandcamp's discover payload now uses camelCase keys, and the playable stream
+ * has moved from `featuredTrack` into `playerData`. Map both onto the snake_case
+ * shape the rest of this server reads.
+ */
+export function normalizeBandcampPayload(data: unknown): unknown {
+  const root = asRecord(data);
+  if (!root || !Array.isArray(root["results"])) return data;
+
+  const results = root["results"].map((item: unknown): unknown => {
+    const record = asRecord(item);
+    if (!record) return item;
+
+    const normalized: Record<string, unknown> = { ...record };
+
+    const resultType = pickString(record, "result_type", "resultType");
+    if (resultType !== undefined) normalized["result_type"] = resultType;
+
+    const id = pickNumber(record, "id", "item_id", "itemId");
+    if (id !== undefined) {
+      if (typeof normalized["id"] !== "number") normalized["id"] = id;
+      if (typeof normalized["item_id"] !== "number") normalized["item_id"] = id;
+    }
+
+    const bandName = pickString(record, "band_name", "bandName");
+    if (bandName !== undefined) normalized["band_name"] = bandName;
+    const itemUrl = pickString(record, "item_url", "itemUrl");
+    if (itemUrl !== undefined) normalized["item_url"] = itemUrl;
+    const albumArtist = pickString(record, "album_artist", "albumArtist");
+    if (albumArtist !== undefined) normalized["album_artist"] = albumArtist;
+    const labelName = pickString(record, "label_name", "labelName");
+    if (labelName !== undefined) normalized["label_name"] = labelName;
+    const releaseDate = pickString(record, "release_date", "releaseDate");
+    if (releaseDate !== undefined) normalized["release_date"] = releaseDate;
+    const trackCount = pickNumber(record, "track_count", "trackCount");
+    if (trackCount !== undefined) normalized["track_count"] = trackCount;
+
+    const image =
+      asRecord(record["primary_image"]) ?? asRecord(record["primaryImage"]);
+    if (image) {
+      const imageId = pickNumber(image, "image_id", "imageId");
+      if (imageId !== undefined) {
+        normalized["primary_image"] = { ...image, image_id: imageId };
+      }
+    }
+
+    const track =
+      asRecord(record["featured_track"]) ?? asRecord(record["featuredTrack"]);
+    const player = asRecord(record["playerData"]);
+
+    if (track) {
+      const streamUrl = pickString(track, "stream_url", "streamUrl");
+      normalized["featured_track"] = {
+        ...track,
+        ...(streamUrl !== undefined ? { stream_url: streamUrl } : {}),
+      };
+    } else if (player) {
+      // Newer payloads carry the playable stream on the album's player data.
+      // Streaming can be disabled per album, in which case streamUrl is null
+      // and the album is left without a stream, as before.
+      const streamUrl = pickString(player, "streamUrl", "stream_url");
+      const title = pickString(player, "title");
+      const duration = pickNumber(player, "duration");
+      if (
+        streamUrl !== undefined &&
+        title !== undefined &&
+        duration !== undefined
+      ) {
+        normalized["featured_track"] = {
+          title,
+          duration,
+          stream_url: streamUrl,
+        };
+      }
+    }
+
+    return normalized;
+  });
+
+  return { ...root, results };
+}
+
 export function isBandcampApiResponse(
   data: unknown,
 ): data is BandcampApiResponse {
@@ -251,12 +361,13 @@ async function requestBandcampPage(
     );
   }
 
-  if (!isBandcampApiResponse(data)) {
+  const normalized = normalizeBandcampPayload(data);
+  if (!isBandcampApiResponse(normalized)) {
     throw new Error(
       "[ParseError] Invalid response structure from Bandcamp API",
     );
   }
-  return data;
+  return normalized;
 }
 
 function upstreamStatusOf(error: unknown): number | null {
