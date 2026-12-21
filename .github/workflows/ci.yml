@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
     branches: ["**"]
 
@@ -17,8 +17,8 @@ jobs:
       - name: Use Node.js 20
         uses: actions/setup-node@v4
         with:
-          node-version: '20.19.0'
-          cache: 'npm'
+          node-version: "20.19.0"
+          cache: "npm"
 
       - name: Install dependencies
         run: |
@@ -31,7 +31,7 @@ jobs:
         run: npm run lint
 
       - name: Type check
-        run: tsc --noEmit
+        run: npx tsc --noEmit
 
       - name: Unit tests
         run: npm run test:unit
